@@ -67,8 +67,11 @@ jobs:
       - name: Статус окружения
         run: ./build/empty --print-status
 
+      - name: Самопроверка dirty-rect (совпадает с полным кадром)
+        run: ./build/empty --selftest --size "$SCREEN_SIZE"
+
       - name: Замер растеризатора
-        run: ./build/empty --bench 300
+        run: ./build/empty --bench 500
 
       - name: Загрузка бинарника
         uses: actions/upload-artifact@v7

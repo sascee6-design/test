@@ -1,6 +1,6 @@
 /*
  * raster.c — весь кадр: только прямоугольники. Ноль шрифтов, ноль ветвлений
- * в пиксельном цикле, ноль аллокаций. Один вызов = готовый кадр.
+ * в пиксельном цикле, ноль аллокаций.
  */
 #include "raster.h"
 
@@ -39,6 +39,40 @@ static void rect(uint32_t *px, int w, int h,
     }
 }
 
+/* Пункт меню: подложка + акцентная полоска + полоса + индикатор. */
+static void item_draw(uint32_t *px, const layout_t *l, int index, int active)
+{
+    const int w = l->width;
+    const int h = l->height;
+    const int y = layout_item_y(l, index);
+    const int bar_w = (int)((long long)l->item_w * ITEM_BAR_PM[index] / 1000);
+    const int bar_y = y + (l->item_h - l->bar_h) / 2;
+    const int dot_y = y + (l->item_h - l->dot_size) / 2;
+
+    if (active) {
+        rect(px, w, h, l->item_x, y, l->item_w, l->item_h, C_SEL);
+        rect(px, w, h, l->item_x, y, 2, l->item_h, C_ACCENT);
+    }
+    rect(px, w, h, l->bar_x, bar_y, bar_w, l->bar_h, active ? C_ACCENT : C_BAR);
+    rect(px, w, h, l->dot_x, dot_y, l->dot_size, l->dot_size,
+         active ? C_ACCENT : C_BAR);
+}
+
+rect_t raster_item(uint32_t *px, const layout_t *l, int index, int active)
+{
+    rect_t r;
+
+    r.x = l->item_x;
+    r.y = layout_item_y(l, index);
+    r.w = l->item_w;
+    r.h = l->item_h;
+
+    /* стираем пункт в цвет панели — только его прямоугольник */
+    rect(px, l->width, l->height, r.x, r.y, r.w, r.h, C_PANEL);
+    item_draw(px, l, index, active);
+    return r;
+}
+
 void raster_frame(uint32_t *px, const layout_t *l, int sel)
 {
     const int w = l->width;
@@ -57,21 +91,8 @@ void raster_frame(uint32_t *px, const layout_t *l, int sel)
     /* 4. марка в шапке */
     rect(px, w, h, l->mark_x, l->mark_y, l->mark_size, l->mark_size, C_ACCENT);
 
-    /* 5. пункты меню: подложка, полоса, индикатор — и ничего кроме */
+    /* 5. пункты меню */
     for (i = 0; i < MENU_COUNT; ++i) {
-        const int y = layout_item_y(l, i);
-        const int active = (i == sel);
-        const int bar_w = (int)((long long)l->item_w * ITEM_BAR_PM[i] / 1000);
-        const int bar_y = y + (l->item_h - l->bar_h) / 2;
-        const int dot_y = y + (l->item_h - l->dot_size) / 2;
-
-        if (active) {
-            rect(px, w, h, l->item_x, y, l->item_w, l->item_h, C_SEL);
-            rect(px, w, h, l->item_x, y, 2, l->item_h, C_ACCENT);
-        }
-
-        rect(px, w, h, l->bar_x, bar_y, bar_w, l->bar_h, active ? C_ACCENT : C_BAR);
-        rect(px, w, h, l->dot_x, dot_y, l->dot_size, l->dot_size,
-             active ? C_ACCENT : C_BAR);
+        item_draw(px, l, i, i == sel);
     }
 }

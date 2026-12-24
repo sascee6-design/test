@@ -1,0 +1,94 @@
+name: Build & Screenshot
+
+# Сборка проекта + скриншот полноэкранного чёрного экрана + пуш PNG в папку screenshots/.
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore:
+      - "screenshots/**"
+      - "**/*.md"
+  pull_request:
+
+# Нужно для коммита скриншота обратно в репозиторий.
+permissions:
+  contents: write
+
+concurrency:
+  group: build-screenshot-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  # Разрешение виртуального дисплея Xvfb — оно же разрешение фуллскрина.
+  SCREEN_SIZE: "1920x1080"
+  SCREENSHOT_PATH: "screenshots/000.png"
+
+jobs:
+  build-and-screenshot:
+    name: Сборка и скриншот (Linux, fullscreen)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Установка Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Установка зависимостей
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install build
+          python -c "import pygame, sys; print('Python', sys.version.split()[0]); print('pygame', pygame.version.ver)"
+
+      - name: Сборка проекта (wheel + sdist)
+        run: python -m build
+
+      - name: Загрузка артефактов сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Установка Xvfb (виртуальный дисплей для фуллскрина)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+
+      - name: Скриншот полноэкранного чёрного экрана
+        run: |
+          width="${SCREEN_SIZE%x*}"
+          height="${SCREEN_SIZE#*x}"
+          xvfb-run -a -s "-screen 0 ${width}x${height}x24" \
+            python main.py --require-fullscreen --size "$SCREEN_SIZE" --screenshot "$SCREENSHOT_PATH"
+
+      - name: Проверка скриншота
+        run: python tools/check_screenshot.py "$SCREENSHOT_PATH" "$SCREEN_SIZE"
+
+      - name: Пуш скриншота в папку screenshots
+        # На pull_request пуш невозможен (detached HEAD), там только проверка сборки.
+        if: github.event_name != 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$SCREENSHOT_PATH"
+          if git diff --cached --quiet; then
+            echo "Скриншот не изменился — коммит не нужен"
+            exit 0
+          fi
+          git commit -m "chore(screenshots): обновлён ${SCREENSHOT_PATH}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Итог
+        if: always()
+        run: |
+          echo "Скриншот: $SCREENSHOT_PATH"
+          ls -la screenshots || true

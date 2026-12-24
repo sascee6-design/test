@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Сборка
+build/
+dist/
+*.egg-info/
+
+# Скриншоты НЕ игнорируем: их коммитит GitHub Actions в screenshots/

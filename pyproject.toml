@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "empty-black-game"
+version = "0.1.0"
+description = "Пустая игра на Python: чёрный экран на весь экран (fullscreen)"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["pygame>=2.5,<3"]
+
+[project.scripts]
+empty-game = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]

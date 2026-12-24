@@ -1,7 +1,7 @@
 name: Build & Screenshot
 
-# Сборка C-ядра и пакета, проверка паритета бэкендов, скриншот фуллскрина
-# и пуш PNG в папку screenshots/.
+# Чистый C + SDL2. Инструменты — только LLVM: clang компилирует, ld.lld линкует,
+# Ninja собирает. Ни GCC, ни GNU binutils в сборке не участвуют.
 on:
   workflow_dispatch:
   push:
@@ -18,81 +18,82 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PYTHON_VERSION: "3.11"
-  # Разрешение виртуального дисплея Xvfb — оно же разрешение фуллскрина.
   SCREEN_SIZE: "1920x1080"
   SCREENSHOT_PATH: "screenshots/000.png"
 
 jobs:
   build-and-screenshot:
-    name: Сборка и скриншот (Linux, fullscreen)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Сборка (LLVM) и скриншот
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
 
     steps:
       - name: Клонирование репозитория
         uses: actions/checkout@v7
 
-      - name: Установка Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Установка зависимостей
+      - name: Инструменты LLVM и зависимости
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install build cython
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            clang lld ninja-build cmake \
+            libsdl2-dev zlib1g-dev \
+            xvfb
 
-      - name: Сборка C-ядра (gcc -O3)
-        run: make -C native all selftest
+      - name: Версии инструментов
+        run: |
+          set -x
+          clang --version
+          ld.lld --version
+          cmake --version
+          ninja --version
+          dpkg-query --show --showformat='libsdl2-dev ${Version}\n' libsdl2-dev
+          dpkg-query --show --showformat='zlib1g-dev ${Version}\n' zlib1g-dev
 
-      - name: Сборка Cython-ускорителя
-        # Необязательный шаг: если Cython/заголовки недоступны, рантайм
-        # автоматически откатится на то же C-ядро через ctypes.
-        continue-on-error: true
-        run: python setup.py build_ext --inplace
+      - name: Конфигурация (пресет llvm: clang + ld.lld + Ninja)
+        run: cmake --preset llvm
 
-      - name: Какой бэкенд активен
-        run: python main.py --print-backend
+      - name: Сборка
+        run: cmake --build --preset llvm
 
-      - name: Паритет бэкендов (побайтово)
-        run: python parity.py
+      - name: Проверка тулчейна в артефакте сборки
+        run: |
+          if ! grep -q "clang" build/build.ninja; then
+            echo "ОШИБКА: сборка идёт не через clang"; exit 1
+          fi
+          if ! grep -q "fuse-ld=lld" build/build.ninja; then
+            echo "ОШИБКА: линковка идёт не через lld"; exit 1
+          fi
+          echo "компилятор: clang, линкер: lld, генератор: ninja"
+          ls -la build/empty build/verify
 
-      - name: Замер производительности
-        run: python bench.py
+      - name: Статус окружения
+        run: ./build/empty --print-status
 
-      - name: Сборка пакета (wheel + sdist)
-        run: python -m build
+      - name: Замер растеризатора
+        run: ./build/empty --bench 300
 
-      - name: Загрузка артефактов сборки
+      - name: Загрузка бинарника
         uses: actions/upload-artifact@v7
         with:
-          name: dist
-          path: dist/*
+          name: empty-linux-x86_64
+          path: |
+            build/empty
+            build/verify
           if-no-files-found: error
           retention-days: 14
 
-      - name: Установка Xvfb (виртуальный дисплей для фуллскрина)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb
-
-      - name: Скриншот полноэкранного кадра
+      - name: Скриншот полноэкранного кадра (Xvfb)
         run: |
           width="${SCREEN_SIZE%x*}"
           height="${SCREEN_SIZE#*x}"
           xvfb-run -a -s "-screen 0 ${width}x${height}x24" \
-            python main.py --require-fullscreen --size "$SCREEN_SIZE" \
+            ./build/empty --require-fullscreen --size "$SCREEN_SIZE" \
               --screenshot "$SCREENSHOT_PATH"
 
-      - name: Проверка скриншота
-        run: python tools/check_screenshot.py "$SCREENSHOT_PATH" "$SCREEN_SIZE"
+      - name: Проверка скриншота (читает PNG, не память процесса)
+        run: ./build/verify "$SCREENSHOT_PATH" "$SCREEN_SIZE"
 
       - name: Пуш скриншота в папку screenshots
-        # На pull_request пуш невозможен (detached HEAD), там только проверка сборки.
         if: github.event_name != 'pull_request'
         run: |
           git config user.name "github-actions[bot]"
@@ -108,5 +109,5 @@ jobs:
       - name: Итог
         if: always()
         run: |
-          echo "Скриншот: $SCREENSHOT_PATH"
-          ls -la screenshots build dist 2>/dev/null || true
+          echo "скриншот: $SCREENSHOT_PATH"
+          ls -la screenshots build 2>/dev/null || true

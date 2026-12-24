@@ -1,15 +1,15 @@
-# --- Python ---
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
-# --- нативная сборка ---
+# --- сборка C (CMake + Ninja) ---
 build/
-dist/
-*.egg-info/
+*.o
+*.a
 *.so
-native/blackengine.c
-native/blackengine.html
+*.dylib
+empty
+verify
+compile_commands.json
+
+# --- локальный мусор ---
+.DS_Store
+*.swp
 
 # Скриншоты НЕ игнорируем: их коммитит GitHub Actions в screenshots/

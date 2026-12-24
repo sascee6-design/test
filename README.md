@@ -1,62 +1,69 @@
 # EMPTY
 
-Минимальная игра на Python + C: **фуллскрин**, **монохром**, слева — **сайдбар ровно 33.3% ширины** и 100% высоты, справа — чистая чёрная игровая зона.
+Минимальная игра на **чистом C** (без Python, без скриптов, без рантаймов):
+**фуллскрин**, **строгий монохром**, слева — **сайдбар ровно 33.3% ширины** и 100% высоты,
+справа — чистая чёрная игровая зона.
 
 ![Скриншот](screenshots/000.png)
 
-Всё, что можно было вынести из Python, вынесено в C: **весь кадр растеризует C-ядро** (`native/render.c`) одним вызовом, Python занимается только окном, событиями и кешем кадров.
+Движок — **SDL2** (де-факто стандарт C-графики: на нём работают игры Valve, FNA, DOSBox, эмуляторы
+и миллионы промышленных GUI). Всё остальное написано здесь и не тянет зависимостей:
+свой растеризатор, свой пиксельный шрифт 5×7 с кириллицей, свой PNG (через zlib).
 
 ## Почему это быстро
 
 | Приём | Что даёт |
 | --- | --- |
-| C-ядро `native/render.c` | кадр 1920x1080 — **0.42 мс** (~4.9 Гпикс/с, ~2400 кадров/с) |
-| Ноль аллокаций в горячем пути | один буфер на процесс, один вызов C на кадр |
-| Кеш кадров по состоянию | при смене пункта меню перерисовка **не выполняется вообще** — берётся готовый кадр |
-| Перерисовка только при изменении | в покое цикл = pump событий + `clock.tick`: **~0% CPU**, ни одного `fill`/`blit`/`flip` |
-| Целочисленная сетка (промилле) | один и тот же кадр побайтно на любом разрешении и машине |
-| Три бэкенда с проверкой паритета | `cython` → `c` (ctypes) → `python`, все дают **одинаковые байты** (`parity.py`) |
-| 4K без просадки логики | 3840x2160 — 3.4 мс/кадр (память ограничивает, а не код) |
+| Один буфер на процесс, ноль аллокаций в кадре | кадр 1920x1080 — **0.62 мс**, ~3.3 Гпикс/с (`--bench 300`) |
+| Растеризатор на прямоугольниках + битовый шрифт | ноль ветвлений по пикселям, ноль растеризации текста «на лету» |
+| Кадр рисуется **только при изменении состояния** | наведение мыши по меню не запускает ни одного лишнего расчёта вне изменившегося кадра |
+| В покое программа спит | `SDL_WaitEventTimeout`, ни одного кадра, ни одного процента CPU |
+| Текстура создаётся один раз | один `SDL_UpdateTexture` + один `RenderCopy` на изменение, не на кадр |
+| Только целые числа, промилле/ppm | один и тот же кадр побайтно на любой машине и любом разрешении |
+| `-O3` + LTO + lld | clang 18/19, `-fuse-ld=lld`, `-flto` через IPO |
 
-Замер на этой машине (`python bench.py`):
+Проверка на этой машине (`./build/empty --bench 300`):
 
 ```
-native (cython):    0.420 мс/кадр     4933.3 Мпикс/с       2379 кадров/с
-python (эталон):    1.062 мс/кадр     1952.7 Мпикс/с        942 кадров/с
-       ускорение:      2.5x
+кадр: 1920x1080 (2.07 Мпикс), сайдбар 639 px (33.28%)
+300 кадров: 0.619 мс/кадр, 3348.6 Мпикс/с, 1615 кадров/с
 ```
 
-## Установка и запуск (Linux)
+## Зависимости
+
+| Что | Зачем | Откуда |
+| --- | --- | --- |
+| SDL2 | окно, фуллскрин, события, вывод текстуры | системный пакет `libsdl2-dev` |
+| zlib | deflate для PNG | системный пакет `zlib1g-dev` |
+
+Всё остальное — в этом репозитории: растеризатор, геометрия, шрифт, запись/чтение PNG.
+
+## Сборка
+
+Только LLVM: **clang** компилирует, **ld.lld** линкует, **Ninja** собирает
+(GCC и GNU binutils не используются).
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+cmake --preset llvm        # clang + ld.lld + Ninja, Release, LTO
+cmake --build --preset llvm
 
-make -C native          # собирает build/native/libblackrender.so (gcc -O3)
-python main.py          # фуллскрин, сайдбар 33.3% слева
+./build/empty              # фуллскрин
 ```
 
-Без `make` приложение тоже работает — на эталонном Python-бэкенде
-(`--backend python`), просто медленнее.
+Пресет лежит в `CMakePresets.json`: `CMAKE_C_COMPILER=clang`,
+`CMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld`, `CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`,
+`-O3 -fno-plt -fomit-frame-pointer -fstrict-aliasing`.
 
-Cython-ускоритель (необязательный, тот же C, но без ctypes):
-
-```bash
-pip install cython
-python setup.py build_ext --inplace     # нужны заголовки Python (python3-dev)
-```
-
-### Флаги
+## Запуск
 
 ```bash
-python main.py --windowed                      # окно вместо фуллскрина
-python main.py --size 1920x1080                # конкретное разрешение
-python main.py --screenshot screenshots/000.png
-python main.py --backend python                # форсировать Python-эталон
-python main.py --print-backend                 # какой бэкенд активен
-python main.py --bench                         # замер C против Python
-python main.py --frames 3 --duration 2         # для тестов/CI
-python main.py --version
+./build/empty                            # фуллскрин, сайдбар 33.3% слева
+./build/empty --windowed --size 1280x720 # окно (отладка)
+./build/empty --select 2                 # изначально выбран третий пункт
+./build/empty --bench 300                # замер растеризатора
+./build/empty --print-status             # версия SDL и видеодрайверы
+./build/empty --screenshot screenshots/000.png   # кадр в PNG и выход
+./build/empty --require-fullscreen --size 1920x1080 --screenshot out.png   # для CI
 ```
 
 ### Управление
@@ -64,55 +71,52 @@ python main.py --version
 | Клавиши | Действие |
 | --- | --- |
 | мышь / `↑` `↓` / `W` `S` | выбор пункта меню |
-| `Enter` / `Space` | активировать пункт (`Выход` — выход) |
+| `Enter` / `Space` | активировать (`ВЫХОД` — выход) |
 | `ESC` / `Q` | выход |
 | `F2` | сохранить скриншот |
-| `F11` | переключить фуллскрин/окно |
+| `F11` | фуллскрин ↔ окно |
 
 ## Структура
 
 | Файл | Назначение |
 | --- | --- |
-| `main.py` | рантайм: окно, фуллскрин, события, кеш кадров, текст |
-| `theme.py` | палитра (строго серые), сетка в промилле, тексты |
-| `layout.py` | геометрия кадра — единственный источник истины для C и Python |
-| `render.py` | выбор бэкенда: Cython → C (ctypes) → Python |
-| `render_py.py` | эталонный Python-растеризатор (тот же кадр побайтно) |
-| `native/render.c`, `native/render.h` | C-ядро: весь кадр, ноль зависимостей |
-| `native/blackengine.pyx` | Cython-обёртка над тем же C-ядром |
-| `native/selftest.c` | проверка C без Python + микро-бенчмарк |
-| `native/Makefile` | `gcc -O3 -funroll-loops -ftree-vectorize` |
-| `bench.py`, `parity.py` | замер скорости и побайтовая сверка бэкендов |
-| `tools/check_screenshot.py` | проверка скриншота: монохром, 33.3%, чёрная зона, пробы геометрии |
-| `.github/workflows/build.yml` | CI: C-сборка → паритет → бенч → пакет → скриншот → пуш PNG |
+| `src/main.c` | окно SDL2, фуллскрин, события, главный цикл, PNG-скриншот |
+| `src/raster.c` | весь кадр за один проход: прямоугольники + текст |
+| `src/layout.c` | геометрия кадра, только целые числа |
+| `src/font.c` | пиксельный шрифт 5×7: латиница, кириллица, пунктуация |
+| `src/theme.c` | палитра (только серые), сетка в промилле, тексты |
+| `src/png.c` | запись и чтение PNG на zlib |
+| `tools/verify.c` | независимая проверка скриншота: читает PNG, а не память процесса |
+| `CMakeLists.txt`, `CMakePresets.json` | сборка чистым LLVM-тулчейном |
+| `.github/workflows/build.yml` | CI: clang+lld+ninja → бенч → Xvfb-скриншот → проверка → пуш PNG |
 
 ### Поток кадра
 
 ```
-layout.measure(w, h)  →  geom (19 целых чисел)
-                          ↓
-   render.draw(buf, lay, sel)  →  C: br_draw()  →  RGBA-буфер
-                          ↓
-   pygame.image.frombytes → текст (кеш поверхностей) → кеш кадра по sel
-                          ↓
-   screen.blit(кадр) + display.flip()   ← только когда состояние изменилось
+layout_measure(w, h)  →  layout_t (только int)
+        ↓
+raster_frame(buf, layout, sel)  →  ARGB-буфер: панель, линии, выделение, текст
+        ↓
+SDL_UpdateTexture + RenderCopy + Present   ← только когда состояние изменилось
+        ↓
+fb_to_rgba + zlib deflate (фильтр Up)      ← только для PNG
 ```
 
 ## CI
 
-`.github/workflows/build.yml` (push / PR / вручную):
+`.github/workflows/build.yml` (push / PR / вручную, раннер `ubuntu-24.04`):
 
-1. `make -C native all selftest` — сборка C-ядра и его самопроверка;
-2. `python setup.py build_ext --inplace` — Cython-ускоритель (шаг необязательный);
-3. `python parity.py` — C, Cython и Python обязаны нарисовать **одни и те же байты**;
-4. `python bench.py` — цифры производительности в логе;
-5. `python -m build` — wheel + sdist, артефакт `dist`;
-6. Xvfb 1920x1080 → запуск в фуллскрине с `--require-fullscreen`;
-7. `tools/check_screenshot.py` — монохром, сайдбар 33.3%, чёрная игровая зона, пробы;
-8. коммит и пуш `screenshots/000.png` от `github-actions[bot]` (`GITHUB_TOKEN`, без секретов).
-
-Пуши от `GITHUB_TOKEN` не запускают воркфлоу заново, плюс `screenshots/**` в `paths-ignore` — цикла нет.
+1. ставит `clang`, `lld`, `ninja-build`, `libsdl2-dev`, `zlib1g-dev`, `xvfb`;
+2. печатает версии инструментов и **проверяет, что в `build.ninja` компилятор clang, а линкер lld**;
+3. `cmake --preset llvm && cmake --build --preset llvm`;
+4. `./build/empty --bench 300` — цифры производительности в лог;
+5. Xvfb 1920x1080 → `./build/empty --require-fullscreen` (падает, если фуллскрин не включился)
+   → `screenshots/000.png`;
+6. `./build/verify screenshots/000.png 1920x1080` — читает PNG и проверяет монохром,
+   ширину сайдбара 33.3%, полностью чёрную игровую зону и 9 проб геометрии;
+7. коммитит и пушит PNG от `github-actions[bot]` (`GITHUB_TOKEN`, без секретов);
+   `screenshots/**` в `paths-ignore`, поэтому цикла нет.
 
 ## Лицензия
 
-MIT — делайте что хотите.
+MIT.

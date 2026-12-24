@@ -15,13 +15,12 @@
 #include <string.h>
 #include <time.h>
 
-#include "font.h"
 #include "layout.h"
 #include "png.h"
 #include "raster.h"
 #include "theme.h"
 
-#define APP_VERSION "2.0.0"
+#define APP_VERSION "3.0.0"
 #define APP_TITLE "EMPTY"
 
 typedef struct {
@@ -71,7 +70,7 @@ static int parse_size(const char *text, int *width, int *height)
 static void usage(FILE *out)
 {
     fprintf(out,
-            "EMPTY %s — монохромная пустая игра (чистый C + SDL2)\n\n"
+            "EMPTY %s — чистое меню без текста (чистый C + SDL2)\n\n"
             "  --windowed               окно вместо фуллскрина\n"
             "  --size WxH               размер окна/фуллскрина\n"
             "  --select N               выбранный пункт меню (0..%d)\n"
@@ -392,7 +391,7 @@ static int run_app(options *o)
                     if (a.sel == MENU_COUNT - 1) {
                         quit = 1;
                     } else {
-                        printf("меню -> %s\n", MENU_LABELS[a.sel]);
+                        printf("пункт меню %d\n", a.sel + 1);
                     }
                 } else if (key == SDLK_F2) {
                     app_save_png(&a, o->screenshot != NULL ? o->screenshot : "screenshots/shot.png");
@@ -493,8 +492,6 @@ int main(int argc, char **argv)
     if (parse_args(&o, argc, argv) != 0) {
         return 2;
     }
-    font_init();
-
     if (o.bench_reps > 0) {
         return run_bench(o.bench_reps,
                          o.want_width > 0 ? o.want_width : 1920,

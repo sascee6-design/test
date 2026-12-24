@@ -1,12 +1,11 @@
 /*
- * raster.c — весь кадр за один проход: прямоугольники + пиксельный шрифт.
- * Ноль аллокаций, ноль ветвлений в пиксельном цикле, всё в целых числах.
+ * raster.c — весь кадр: только прямоугольники. Ноль шрифтов, ноль ветвлений
+ * в пиксельном цикле, ноль аллокаций. Один вызов = готовый кадр.
  */
 #include "raster.h"
 
-#include <stdio.h>
+#include <stddef.h>
 
-#include "font.h"
 #include "theme.h"
 
 static void rect(uint32_t *px, int w, int h,
@@ -40,72 +39,39 @@ static void rect(uint32_t *px, int w, int h,
     }
 }
 
-static void text_right(uint32_t *px, int w, int h, int right_x, int y,
-                       int scale, const char *text, uint32_t color)
-{
-    font_draw(px, w, h, right_x - font_width(text, scale, 0), y, scale, 0, text, color);
-}
-
 void raster_frame(uint32_t *px, const layout_t *l, int sel)
 {
     const int w = l->width;
     const int h = l->height;
-    const int panel = l->panel_w;
-    const int right = l->item_x + l->item_w;
-    const int body_h = font_height(l->body_scale);
     int i;
 
     /* 1. игровая зона справа — чистый чёрный */
-    rect(px, w, h, panel, 0, w - panel, h, C_GAME);
+    rect(px, w, h, l->panel_w, 0, w - l->panel_w, h, C_GAME);
 
-    /* 2. панель: 33.3% ширины на всю высоту */
-    rect(px, w, h, 0, 0, panel, h, C_PANEL);
+    /* 2. панель меню: 33.3% ширины на всю высоту */
+    rect(px, w, h, 0, 0, l->panel_w, h, C_PANEL);
 
     /* 3. разделитель — последний пиксель панели */
-    rect(px, w, h, panel - 1, 0, 1, h, C_BORDER);
+    rect(px, w, h, l->panel_w - 1, 0, 1, h, C_BORDER);
 
     /* 4. марка в шапке */
     rect(px, w, h, l->mark_x, l->mark_y, l->mark_size, l->mark_size, C_ACCENT);
 
-    /* 5. волосяные линии */
-    rect(px, w, h, l->item_x, l->rule_header_y, l->item_w, 1, C_BORDER);
-    rect(px, w, h, l->item_x, l->rule_footer_y, l->item_w, 1, C_BORDER);
-
-    /* 6. выбранный пункт: подложка + акцентная полоска слева */
-    if (sel >= 0 && sel < MENU_COUNT) {
-        const int y = layout_item_y(l, sel);
-        rect(px, w, h, l->item_x, y, l->item_w, l->item_h, C_SEL);
-        rect(px, w, h, l->item_x, y, 2, l->item_h, C_ACCENT);
-    }
-
-    /* 7. типографика */
-    font_draw(px, w, h, l->word_x, l->word_y, l->title_scale, l->title_scale,
-              WORDMARK, C_ACCENT);
-    font_draw(px, w, h, l->sub_x, l->sub_y, l->small_scale, l->track,
-              SUBTITLE, C_TEXT_DIM);
-
-    font_draw(px, w, h, l->item_text_x,
-              l->item_y0 - font_height(l->small_scale) - l->small_scale * 2,
-              l->small_scale, l->track, SECTION_TITLE, C_TEXT_DIM);
-
+    /* 5. пункты меню: подложка, полоса, индикатор — и ничего кроме */
     for (i = 0; i < MENU_COUNT; ++i) {
-        char number[4];
-        const int top = layout_item_y(l, i) + (l->item_h - body_h) / 2;
-        const uint32_t color = (i == sel) ? C_ACCENT : C_TEXT;
+        const int y = layout_item_y(l, i);
+        const int active = (i == sel);
+        const int bar_w = (int)((long long)l->item_w * ITEM_BAR_PM[i] / 1000);
+        const int bar_y = y + (l->item_h - l->bar_h) / 2;
+        const int dot_y = y + (l->item_h - l->dot_size) / 2;
 
-        font_draw(px, w, h, l->item_text_x, top, l->body_scale, 0,
-                  MENU_LABELS[i], color);
+        if (active) {
+            rect(px, w, h, l->item_x, y, l->item_w, l->item_h, C_SEL);
+            rect(px, w, h, l->item_x, y, 2, l->item_h, C_ACCENT);
+        }
 
-        number[0] = (char)('0' + (i + 1) / 10);
-        number[1] = (char)('0' + (i + 1) % 10);
-        number[2] = '\0';
-        text_right(px, w, h, right - l->pad_x / 2,
-                   top + (body_h - font_height(l->small_scale)) / 2,
-                   l->small_scale, number, C_TEXT_DIM);
+        rect(px, w, h, l->bar_x, bar_y, bar_w, l->bar_h, active ? C_ACCENT : C_BAR);
+        rect(px, w, h, l->dot_x, dot_y, l->dot_size, l->dot_size,
+             active ? C_ACCENT : C_BAR);
     }
-
-    font_draw(px, w, h, l->footer_x, l->footer_text_y, l->small_scale, l->track,
-              HINT, C_TEXT_DIM);
-    text_right(px, w, h, right - l->pad_x / 2, l->footer_text_y,
-               l->small_scale, VERSION_TEXT, C_TEXT_DIM);
 }

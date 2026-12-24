@@ -35,11 +35,10 @@ message(STATUS "SDL2 headers: ${SDL2_INCLUDE_DIR}")
 message(STATUS "SDL2 library: ${SDL2_LIBRARY}")
 message(STATUS "zlib:         ${ZLIB_VERSION_STRING}")
 
-# --- ядро: растеризатор, геометрия, шрифт, PNG ----------------------------
+# --- ядро: растеризатор, геометрия, PNG -----------------------------------
 add_library(empty_core STATIC
   src/theme.c
   src/layout.c
-  src/font.c
   src/raster.c
   src/png.c
 )

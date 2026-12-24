@@ -4,7 +4,8 @@
  *   verify screenshots/000.png 1920x1080
  *
  * Проверяет: размер, строгий монохром, ширину сайдбара 33.3%, полностью чёрную
- * игровую зону и совпадение проб геометрии с layout_measure().
+ * игровую зону, палитру ровно из шести оттенков (значит, на кадре нет текста и
+ * сглаживания — только прямоугольники) и совпадение проб с layout_measure().
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,35 @@ static uint32_t rgb_at(const uint8_t *rgba, int width, int x, int y)
     return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
 }
 
+/* Палитра кадра: ровно эти шесть оттенков, и ничего больше. */
+static int palette_ok(const unsigned char *seen)
+{
+    static const unsigned char allowed[] = {
+        (unsigned char)(C_GAME & 0xFFu), (unsigned char)(C_PANEL & 0xFFu),
+        (unsigned char)(C_SEL & 0xFFu), (unsigned char)(C_BORDER & 0xFFu),
+        (unsigned char)(C_BAR & 0xFFu), (unsigned char)(C_ACCENT & 0xFFu),
+    };
+    int i;
+    int j;
+
+    for (i = 0; i < 256; ++i) {
+        int ok = 0;
+        if (!seen[i]) {
+            continue;
+        }
+        for (j = 0; j < (int)(sizeof allowed); ++j) {
+            if ((unsigned char)allowed[j] == (unsigned char)i) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "screenshots/000.png";
@@ -46,10 +76,9 @@ int main(int argc, char **argv)
     int x;
     int monochrome = 1;
     int black_zone = 1;
-    unsigned long accent_pixels = 0;
     unsigned char seen[256];
     int levels = 0;
-    probe probes[9];
+    probe probes[12];
     int probe_count = 0;
     int i;
 
@@ -92,9 +121,6 @@ int main(int argc, char **argv)
             if (x >= lay.panel_w && value != (C_GAME & 0xFFFFFFu)) {
                 black_zone = 0;
             }
-            if ((value & 0xFFFFFFu) == (C_ACCENT & 0xFFFFFFu)) {
-                ++accent_pixels;
-            }
             seen[p[0]] = 1;
         }
     }
@@ -105,8 +131,7 @@ int main(int argc, char **argv)
 
     printf("монохром: %s\n", monochrome ? "да" : "НЕТ");
     printf("игровая зона чёрная: %s\n", black_zone ? "да" : "НЕТ");
-    printf("акцентных пикселей: %lu\n", accent_pixels);
-    printf("оттенков серого: %d\n", levels);
+    printf("оттенков в кадре: %d (ожидается 6 — только прямоугольники, без текста)\n", levels);
 
     if (!monochrome) {
         fail("на скриншоте есть цветные пиксели");
@@ -114,11 +139,11 @@ int main(int argc, char **argv)
     if (!black_zone) {
         fail("в игровой зоне справа есть не чёрные пиксели");
     }
-    if (accent_pixels < 200) {
-        fail("не видно элементов интерфейса (марка/полоска/текст)");
+    if (levels != 6) {
+        fail("палитра не совпала: лишние оттенки значат текст или сглаживание");
     }
-    if (levels < 6) {
-        fail("слишком мало оттенков — интерфейс не отрисовался");
+    if (!palette_ok(seen)) {
+        fail("в кадре есть оттенок вне палитры темы");
     }
 
     probes[probe_count++] = (probe){"фон панели", 0, height / 2, C_PANEL & 0xFFFFFFu};
@@ -126,21 +151,25 @@ int main(int argc, char **argv)
     probes[probe_count++] = (probe){"граница зоны", lay.panel_w, height / 2, C_GAME & 0xFFFFFFu};
     probes[probe_count++] = (probe){"марка", lay.mark_x + lay.mark_size / 2,
                                     lay.mark_y + lay.mark_size / 2, C_ACCENT & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"линия шапки", lay.item_x + 5, lay.rule_header_y,
-                                    C_BORDER & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"акцентная полоска", lay.item_x, lay.item_y0 + lay.item_h / 2,
-                                    C_ACCENT & 0xFFFFFFu};
     probes[probe_count++] = (probe){"подложка пункта", lay.item_x + lay.item_w / 2, lay.item_y0 + 2,
                                     C_SEL & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"второй пункт", lay.item_x + lay.item_w / 2,
+    probes[probe_count++] = (probe){"акцентная полоска", lay.item_x, lay.item_y0 + lay.item_h / 2,
+                                    C_ACCENT & 0xFFFFFFu};
+    probes[probe_count++] = (probe){"полоса активного", lay.bar_x + 2, lay.item_y0 + lay.item_h / 2,
+                                    C_ACCENT & 0xFFFFFFu};
+    probes[probe_count++] = (probe){"индикатор активного", lay.dot_x + lay.dot_size / 2,
+                                    lay.item_y0 + lay.item_h / 2, C_ACCENT & 0xFFFFFFu};
+    probes[probe_count++] = (probe){"полоса второго", lay.bar_x + 2,
+                                    lay.item_y0 + lay.item_step + lay.item_h / 2, C_BAR & 0xFFFFFFu};
+    probes[probe_count++] = (probe){"фон второго", lay.item_x + lay.item_w / 2,
                                     lay.item_y0 + lay.item_step + 2, C_PANEL & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"линия футера", lay.item_x + 5, lay.rule_footer_y,
-                                    C_BORDER & 0xFFFFFFu};
+    probes[probe_count++] = (probe){"индикатор второго", lay.dot_x + lay.dot_size / 2,
+                                    lay.item_y0 + lay.item_step + lay.item_h / 2, C_BAR & 0xFFFFFFu};
 
     for (i = 0; i < probe_count; ++i) {
         const uint32_t got = rgb_at(rgba, width, probes[i].x, probes[i].y);
         const int ok = got == probes[i].want;
-        printf("  %-18s (%4d,%4d) = 0x%06X%s\n", probes[i].name, probes[i].x, probes[i].y,
+        printf("  %-20s (%4d,%4d) = 0x%06X%s\n", probes[i].name, probes[i].x, probes[i].y,
                (unsigned)got, ok ? "" : "  ОШИБКА");
         if (!ok) {
             fail(probes[i].name);
@@ -154,6 +183,6 @@ int main(int argc, char **argv)
         printf("ПРОВАЛ: проблем %d\n", g_problems);
         return 1;
     }
-    printf("OK: монохром, сайдбар 33.3%%, игровая зона чёрная, интерфейс на месте\n");
+    printf("OK: монохром, сайдбар 33.3%%, палитра из 6 оттенков, зона чёрная, меню на месте\n");
     return 0;
 }

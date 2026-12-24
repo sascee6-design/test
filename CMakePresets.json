@@ -9,6 +9,7 @@
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "EMPTY_REQUIRE_LLVM": "ON",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_C_FLAGS": "-O3 -fno-plt -fomit-frame-pointer -fstrict-aliasing",
         "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG -fno-plt -fomit-frame-pointer -fstrict-aliasing",

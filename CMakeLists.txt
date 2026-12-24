@@ -13,6 +13,19 @@ endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+# --- жёсткий гейт тулчейна: только LLVM (clang + lld) ----------------------
+option(EMPTY_REQUIRE_LLVM "Требовать clang + ld.lld (пресет llvm)" OFF)
+
+if(EMPTY_REQUIRE_LLVM)
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR
+      "Нужен clang (LLVM), а найден ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER}")
+  endif()
+  # Гарантируем lld на уровне линковки, не полагаясь на переменные кеша.
+  add_link_options(-fuse-ld=lld)
+  message(STATUS "LLVM-тулчейн: clang ${CMAKE_C_COMPILER_VERSION} + ld.lld (принудительно)")
+endif()
+
 # --- зависимости ----------------------------------------------------------
 find_path(SDL2_INCLUDE_DIR NAMES SDL.h PATH_SUFFIXES SDL2 REQUIRED)
 find_library(SDL2_LIBRARY NAMES SDL2 REQUIRED)

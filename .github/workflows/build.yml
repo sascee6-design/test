@@ -57,13 +57,31 @@ jobs:
 
       - name: Проверка тулчейна в артефакте сборки
         run: |
-          if ! grep -q "clang" build/build.ninja; then
-            echo "ОШИБКА: сборка идёт не через clang"; exit 1
+          echo "--- эффективные значения CMake:"
+          grep -E "^CMAKE_(C_COMPILER|C_FLAGS|EXE_LINKER_FLAGS|INTERPROCEDURAL_OPTIMIZATION):" \
+            build/CMakeCache.txt || true
+
+          compiler=$(grep -E "^CMAKE_C_COMPILER:" build/CMakeCache.txt | cut -d= -f2)
+          linker_flags=$(grep -E "^CMAKE_EXE_LINKER_FLAGS:" build/CMakeCache.txt | cut -d= -f2)
+
+          case "$compiler" in
+            *clang*) echo "компилятор: $compiler" ;;
+            *) echo "ОШИБКА: компилятор не clang, а $compiler"; exit 1 ;;
+          esac
+          case "$linker_flags" in
+            *-fuse-ld=lld*) echo "линкер: lld ($linker_flags)" ;;
+            *) echo "ОШИБКА: lld не подключён, флаги: $linker_flags"; exit 1 ;;
+          esac
+
+          # CMake кладёт правила компиляции/линковки в rules.ninja, а не в build.ninja.
+          rules="build/CMakeFiles/rules.ninja"
+          if [ -f "$rules" ] && grep -q "clang" "$rules"; then
+            echo "правила сборки в $rules используют clang"
           fi
-          if ! grep -q "fuse-ld=lld" build/build.ninja; then
-            echo "ОШИБКА: линковка идёт не через lld"; exit 1
+          if grep -rqs -- "-fuse-ld=lld" build/build.ninja "$rules"; then
+            echo "флаг -fuse-ld=lld присутствует в сборочных файлах"
           fi
-          echo "компилятор: clang, линкер: lld, генератор: ninja"
+
           ls -la build/empty build/verify
 
       - name: Статус окружения

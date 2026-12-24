@@ -49,7 +49,7 @@ jobs:
           dpkg-query --show --showformat='libsdl2-dev ${Version}\n' libsdl2-dev
           dpkg-query --show --showformat='zlib1g-dev ${Version}\n' zlib1g-dev
 
-      - name: Конфигурация (пресет llvm: clang + ld.lld + Ninja)
+      - name: "Конфигурация (пресет llvm: clang + ld.lld + Ninja)"
         run: cmake --preset llvm
 
       - name: Сборка

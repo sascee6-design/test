@@ -1,12 +1,15 @@
-# Python
+# --- Python ---
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 
-# Сборка
+# --- нативная сборка ---
 build/
 dist/
 *.egg-info/
+*.so
+native/blackengine.c
+native/blackengine.html
 
 # Скриншоты НЕ игнорируем: их коммитит GitHub Actions в screenshots/

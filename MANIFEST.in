@@ -1,0 +1,4 @@
+include README.md requirements.txt pyproject.toml
+include bench.py parity.py
+include native/render.c native/render.h native/blackengine.pyx native/selftest.c native/Makefile
+include tools/check_screenshot.py

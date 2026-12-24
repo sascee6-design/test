@@ -67,7 +67,7 @@ jobs:
       - name: Статус окружения
         run: ./build/empty --print-status
 
-      - name: Самопроверка dirty-rect (совпадает с полным кадром)
+      - name: Самопроверка кадра (два алгоритма совпадают побайтно)
         run: ./build/empty --selftest --size "$SCREEN_SIZE"
 
       - name: Замер растеризатора

@@ -3,9 +3,14 @@
  *
  *   verify screenshots/000.png 1920x1080
  *
- * Проверяет: размер, строгий монохром, ширину сайдбара 33.3%, полностью чёрную
- * игровую зону, палитру ровно из шести оттенков (значит, на кадре нет текста и
- * сглаживания — только прямоугольники) и совпадение проб с layout_measure().
+ * Проверяет по всем пикселям кадра, а не по пробам:
+ *   1. размер PNG совпадает с ожидаемым;
+ *   2. палитра — ровно два оттенка: чёрный (игровая зона) и серый (панель);
+ *   3. каждый пиксель равен тому, что предписывает layout_measure():
+ *      слева панель, справа чёрный. Значит, на панели НЕТ НИЧЕГО —
+ *      ни марки, ни пунктов, ни разделителя;
+ *   4. ширина сайдбара — ровно 33.3% (SIDEBAR_NUM/SIDEBAR_DEN);
+ *   5. кадр строго монохромный (R == G == B) и непрозрачный.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,37 +20,18 @@
 #include "png.h"
 #include "theme.h"
 
-typedef struct {
-    const char *name;
-    int x;
-    int y;
-    uint32_t want; /* 0xRRGGBB */
-} probe;
-
 static int g_problems = 0;
 
-static void fail(const char *message)
-{
-    fprintf(stderr, "ОШИБКА: %s\n", message);
-    ++g_problems;
-}
-
-static uint32_t rgb_at(const uint8_t *rgba, int width, int x, int y)
-{
-    const uint8_t *p = rgba + ((size_t)y * (size_t)width + (size_t)x) * 4u;
-    return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
-}
-
-/* Палитра кадра: ровно эти шесть оттенков, и ничего больше. */
+/* Палитра кадра: только эти два оттенка, и ничего больше. */
 static int palette_ok(const unsigned char *seen)
 {
     static const unsigned char allowed[] = {
-        (unsigned char)(C_GAME & 0xFFu), (unsigned char)(C_PANEL & 0xFFu),
-        (unsigned char)(C_SEL & 0xFFu), (unsigned char)(C_BORDER & 0xFFu),
-        (unsigned char)(C_BAR & 0xFFu), (unsigned char)(C_ACCENT & 0xFFu),
+        (unsigned char)(C_GAME & 0xFFu),
+        (unsigned char)(C_PANEL & 0xFFu),
     };
     int i;
     int j;
+    int count = 0;
 
     for (i = 0; i < 256; ++i) {
         int ok = 0;
@@ -59,8 +45,20 @@ static int palette_ok(const unsigned char *seen)
             }
         }
         if (!ok) {
+            fprintf(stderr, "ОШИБКА: лишний оттенок серого %d (0x%02X%02X%02X)\n",
+                    i, i, i, i);
+            ++g_problems;
             return 0;
         }
+        ++count;
+    }
+
+    printf("  палитра: %d оттенка (0x%02X — панель, 0x%02X — игровая зона)\n",
+           count, (unsigned)(C_PANEL & 0xFFu), (unsigned)(C_GAME & 0xFFu));
+    if (count != 2) {
+        fprintf(stderr, "ОШИБКА: ожидалось ровно два оттенка, найдено %d\n", count);
+        ++g_problems;
+        return 0;
     }
     return 1;
 }
@@ -68,121 +66,104 @@ static int palette_ok(const unsigned char *seen)
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "screenshots/000.png";
-    uint8_t *rgba = NULL;
+    int want_w = 1920;
+    int want_h = 1080;
+    unsigned char *rgba = NULL;
     int width = 0;
     int height = 0;
     layout_t lay;
-    int y;
-    int x;
-    int monochrome = 1;
-    int black_zone = 1;
     unsigned char seen[256];
-    int levels = 0;
-    probe probes[12];
-    int probe_count = 0;
-    int i;
+    size_t bad = 0;
+    size_t i;
 
-    if (png_read_rgba(path, &rgba, &width, &height) != 0) {
-        fprintf(stderr, "не удалось прочитать PNG: %s\n", path);
-        return 2;
-    }
-
-    printf("файл:   %s\nразмер: %dx%d\n", path, width, height);
-
-    if (argc > 2) {
-        int ww = 0;
-        int hh = 0;
-        if (sscanf(argv[2], "%dx%d", &ww, &hh) != 2) {
-            fail("не удалось разобрать ожидаемый размер");
-        } else if (ww != width || hh != height) {
-            fail("размер не совпал с ожидаемым");
+    if (argc > 3) {
+        if (sscanf(argv[2], "%dx%d", &want_w, &want_h) != 2) {
+            fprintf(stderr, "ОШИБКА: размер задаётся как WxH\n");
+            return 2;
         }
     }
 
-    layout_measure(&lay, width, height);
-    printf("сайдбар: %d px (%.2f%% ширины), игровая зона: %d px (%.2f%%)\n",
-           lay.panel_w, lay.panel_w * 100.0 / (double)width,
-           width - lay.panel_w, (width - lay.panel_w) * 100.0 / (double)width);
+    if (png_read_rgba(path, &rgba, &width, &height) != 0) {
+        fprintf(stderr, "ОШИБКА: не удалось прочитать PNG: %s\n", path);
+        return 2;
+    }
 
-    if (lay.panel_w != layout_sidebar_width(width)) {
-        fail("ширина сайдбара не совпадает с 33.3%");
+    printf("файл: %s\n", path);
+    printf("  размер: %dx%d\n", width, height);
+    if (width != want_w || height != want_h) {
+        fprintf(stderr, "ОШИБКА: ожидался размер %dx%d\n", want_w, want_h);
+        ++g_problems;
+    }
+
+    layout_measure(&lay, width, height);
+    printf("  сайдбар: %d px = %.2f%% ширины (нужно 33.3%%)\n",
+           lay.panel_w, lay.panel_w * 100.0 / (double)width);
+    {
+        const int expect = (int)((long long)width * SIDEBAR_NUM / SIDEBAR_DEN);
+        if (lay.panel_w != expect) {
+            fprintf(stderr, "ОШИБКА: ширина сайдбара %d вместо %d\n", lay.panel_w, expect);
+            ++g_problems;
+        }
+        if (lay.panel_w * 1000 < width * SIDEBAR_NUM - 1000 ||
+            lay.panel_w * 1000 > width * SIDEBAR_NUM + 1000) {
+            fprintf(stderr, "ОШИБКА: сайдбар не 33.3%% ширины\n");
+            ++g_problems;
+        }
     }
 
     memset(seen, 0, sizeof seen);
 
-    for (y = 0; y < height; ++y) {
-        const uint8_t *row = rgba + (size_t)y * (size_t)width * 4u;
-        for (x = 0; x < width; ++x) {
-            const uint8_t *p = row + (size_t)x * 4u;
-            const uint32_t value = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
-            if (p[0] != p[1] || p[1] != p[2]) {
-                monochrome = 0;
+    /* Главная проверка: каждый пиксель кадра обязан совпасть с ожидаемым.
+     * Панель пуста, поэтому ожидать больше нечего. */
+    for (i = 0; i < (size_t)width * (size_t)height; ++i) {
+        const int x = (int)(i % (size_t)width);
+        const unsigned char *p = rgba + i * 4u;
+        const uint32_t want = (x < lay.panel_w ? C_PANEL : C_GAME) & 0x00FFFFFFu;
+        const uint32_t got = ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
+
+        if (p[0] != p[1] || p[1] != p[2]) {
+            if (bad < 3) {
+                fprintf(stderr, "ОШИБКА: не монохром в (%d,%d): %02X%02X%02X\n",
+                        x, (int)(i / (size_t)width), p[0], p[1], p[2]);
             }
-            if (x >= lay.panel_w && value != (C_GAME & 0xFFFFFFu)) {
-                black_zone = 0;
+            ++bad;
+            continue;
+        }
+        if (p[3] != 0xFFu) {
+            if (bad < 3) {
+                fprintf(stderr, "ОШИБКА: прозрачный пиксель в (%d,%d)\n",
+                        x, (int)(i / (size_t)width));
             }
-            seen[p[0]] = 1;
+            ++bad;
+            continue;
         }
-    }
-
-    for (i = 0; i < 256; ++i) {
-        levels += seen[i];
-    }
-
-    printf("монохром: %s\n", monochrome ? "да" : "НЕТ");
-    printf("игровая зона чёрная: %s\n", black_zone ? "да" : "НЕТ");
-    printf("оттенков в кадре: %d (ожидается 6 — только прямоугольники, без текста)\n", levels);
-
-    if (!monochrome) {
-        fail("на скриншоте есть цветные пиксели");
-    }
-    if (!black_zone) {
-        fail("в игровой зоне справа есть не чёрные пиксели");
-    }
-    if (levels != 6) {
-        fail("палитра не совпала: лишние оттенки значат текст или сглаживание");
-    }
-    if (!palette_ok(seen)) {
-        fail("в кадре есть оттенок вне палитры темы");
-    }
-
-    probes[probe_count++] = (probe){"фон панели", 0, height / 2, C_PANEL & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"разделитель", lay.panel_w - 1, height / 2, C_BORDER & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"граница зоны", lay.panel_w, height / 2, C_GAME & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"марка", lay.mark_x + lay.mark_size / 2,
-                                    lay.mark_y + lay.mark_size / 2, C_ACCENT & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"подложка пункта", lay.item_x + lay.item_w / 2, lay.item_y0 + 2,
-                                    C_SEL & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"акцентная полоска", lay.item_x, lay.item_y0 + lay.item_h / 2,
-                                    C_ACCENT & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"полоса активного", lay.bar_x + 2, lay.item_y0 + lay.item_h / 2,
-                                    C_ACCENT & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"индикатор активного", lay.dot_x + lay.dot_size / 2,
-                                    lay.item_y0 + lay.item_h / 2, C_ACCENT & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"полоса второго", lay.bar_x + 2,
-                                    lay.item_y0 + lay.item_step + lay.item_h / 2, C_BAR & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"фон второго", lay.item_x + lay.item_w / 2,
-                                    lay.item_y0 + lay.item_step + 2, C_PANEL & 0xFFFFFFu};
-    probes[probe_count++] = (probe){"индикатор второго", lay.dot_x + lay.dot_size / 2,
-                                    lay.item_y0 + lay.item_step + lay.item_h / 2, C_BAR & 0xFFFFFFu};
-
-    for (i = 0; i < probe_count; ++i) {
-        const uint32_t got = rgb_at(rgba, width, probes[i].x, probes[i].y);
-        const int ok = got == probes[i].want;
-        printf("  %-20s (%4d,%4d) = 0x%06X%s\n", probes[i].name, probes[i].x, probes[i].y,
-               (unsigned)got, ok ? "" : "  ОШИБКА");
-        if (!ok) {
-            fail(probes[i].name);
+        if (got != want) {
+            if (bad < 3) {
+                fprintf(stderr, "ОШИБКА: лишний пиксель в (%d,%d): %06X вместо %06X\n",
+                        x, (int)(i / (size_t)width), (unsigned)got, (unsigned)want);
+            }
+            ++bad;
+            continue;
         }
+        seen[p[0]] = 1;
     }
 
+    if (bad > 0) {
+        fprintf(stderr, "ОШИБКА: несовпадений %zu из %zu пикселей\n",
+                bad, (size_t)width * (size_t)height);
+        ++g_problems;
+    } else {
+        printf("  пикселей проверено: %zu — все совпали с ожидаемым кадром\n",
+               (size_t)width * (size_t)height);
+    }
+
+    palette_ok(seen);
     free(rgba);
 
-    printf("\n");
-    if (g_problems > 0) {
-        printf("ПРОВАЛ: проблем %d\n", g_problems);
+    if (g_problems != 0) {
+        fprintf(stderr, "ПРОВАЛ: проблем %d\n", g_problems);
         return 1;
     }
-    printf("OK: монохром, сайдбар 33.3%%, палитра из 6 оттенков, зона чёрная, меню на месте\n");
+    printf("OK: панель пуста, ровно два оттенка, сайдбар 33.3%%, зона чёрная\n");
     return 0;
 }

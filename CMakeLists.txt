@@ -37,7 +37,6 @@ message(STATUS "zlib:         ${ZLIB_VERSION_STRING}")
 
 # --- ядро: растеризатор, геометрия, PNG -----------------------------------
 add_library(empty_core STATIC
-  src/theme.c
   src/layout.c
   src/raster.c
   src/png.c

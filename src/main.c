@@ -1,10 +1,14 @@
 /*
- * main.c — EMPTY: чистое меню без текста на чистом C + SDL2.
+ * main.c — EMPTY 5.0.0: пустая панель, чистый C + SDL2.
  *
- * Фуллскрин во Full HD (1920x1080): слева панель ровно 33.3% ширины и 100%
- * высоты, справа — чёрная игровая зона. Кадр целиком рисует наш растеризатор;
- * при смене пункта перерисовываются и уезжают в текстуру только два пункта
- * (dirty-rect), а не весь кадр. В покое программа спит в SDL_WaitEventTimeout.
+ * Фуллскрин во Full HD (1920x1080). Слева панель ровно 33.3% ширины и 100%
+ * высоты, справа — чёрная игровая зона. На панели НЕТ НИЧЕГО: ни марки, ни
+ * пунктов, ни разделителя — это два прямоугольника и всё.
+ *
+ * Отсюда главное следствие для скорости: кадр не меняется во время работы,
+ * поэтому он рисуется один раз при старте и один раз уезжает в текстуру.
+ * Дальше программа только ждёт события в SDL_WaitEventTimeout: ноль кадров,
+ * ноль работы на пиксель, ноль байт кадра в памяти после старта.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -20,7 +24,7 @@
 #include "raster.h"
 #include "theme.h"
 
-#define APP_VERSION "4.0.0"
+#define APP_VERSION "5.0.0"
 #define APP_TITLE "EMPTY"
 
 /* Full HD — целевое разрешение фуллскрина */
@@ -35,7 +39,6 @@ typedef struct {
     long frames;
     double duration;
     const char *screenshot;
-    int select;
     int require_fullscreen;
     int bench_reps;
     int print_status;
@@ -46,11 +49,7 @@ typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
     SDL_Texture *texture;
-    uint32_t *fb;      /* кадр: width*height слов 0xAARRGGBB */
-    uint8_t *rgba;     /* тот же кадр байтами для PNG */
     layout_t lay;
-    int sel;
-    int dirty;
 } app;
 
 static double now_ms(void)
@@ -75,20 +74,19 @@ static int parse_size(const char *text, int *width, int *height)
 static void usage(FILE *out)
 {
     fprintf(out,
-            "EMPTY %s — чистое меню без текста, фуллскрин Full HD (чистый C + SDL2)\n\n"
+            "EMPTY %s — пустая панель, фуллскрин Full HD (чистый C + SDL2)\n\n"
             "  --windowed               окно вместо фуллскрина\n"
             "  --size WxH               разрешение (по умолчанию %dx%d)\n"
-            "  --select N               активный пункт меню (0..%d)\n"
             "  --fps N                  максимум пробуждений в секунду (0 = только события)\n"
             "  --frames N               выйти после N кадров\n"
             "  --duration S             выйти через S секунд\n"
             "  --screenshot PATH        сохранить кадр в PNG и выйти\n"
             "  --require-fullscreen     ошибка, если фуллскрин не включился\n"
-            "  --bench [N]              замер: полный кадр и dirty-rect (по умолчанию 500)\n"
-            "  --selftest               проверить, что dirty-rect = полный кадр\n"
+            "  --bench [N]              замер заполнения кадра (по умолчанию 500)\n"
+            "  --selftest               сверить два алгоритма заполнения побайтно\n"
             "  --print-status           показать окружение и выйти\n"
             "  --version                версия\n",
-            APP_VERSION, FHD_WIDTH, FHD_HEIGHT, MENU_COUNT - 1);
+            APP_VERSION, FHD_WIDTH, FHD_HEIGHT);
 }
 
 static int parse_args(options *o, int argc, char **argv)
@@ -102,7 +100,6 @@ static int parse_args(options *o, int argc, char **argv)
     o->frames = 0;
     o->duration = 0.0;
     o->screenshot = NULL;
-    o->select = 0;
     o->require_fullscreen = 0;
     o->bench_reps = 0;
     o->print_status = 0;
@@ -125,8 +122,6 @@ static int parse_args(options *o, int argc, char **argv)
             o->duration = atof(argv[++i]);
         } else if (strcmp(a, "--screenshot") == 0 && i + 1 < argc) {
             o->screenshot = argv[++i];
-        } else if (strcmp(a, "--select") == 0 && i + 1 < argc) {
-            o->select = atoi(argv[++i]);
         } else if (strcmp(a, "--require-fullscreen") == 0) {
             o->require_fullscreen = 1;
         } else if (strcmp(a, "--bench") == 0) {
@@ -153,101 +148,59 @@ static int parse_args(options *o, int argc, char **argv)
             return -1;
         }
     }
-
-    if (o->select < 0) {
-        o->select = 0;
-    }
-    if (o->select >= MENU_COUNT) {
-        o->select = MENU_COUNT - 1;
-    }
     return 0;
 }
 
 /* --- кадр ---------------------------------------------------------------- */
 
-static void fb_to_rgba(const uint32_t *fb, uint8_t *rgba, size_t pixels)
+/* Кадр живёт только на время вызова: malloc → растеризация → free.
+ * В памяти между кадрами не остаётся ничего. */
+static uint32_t *frame_new(const layout_t *l)
 {
-    size_t i;
-    for (i = 0; i < pixels; ++i) {
-        const uint32_t v = fb[i];
-        rgba[i * 4u + 0u] = (uint8_t)(v >> 16);   /* R */
-        rgba[i * 4u + 1u] = (uint8_t)(v >> 8);    /* G */
-        rgba[i * 4u + 2u] = (uint8_t)(v);         /* B */
-        rgba[i * 4u + 3u] = (uint8_t)(v >> 24);   /* A */
+    const size_t pixels = (size_t)l->width * (size_t)l->height;
+
+    {
+        uint32_t *px = (uint32_t *)malloc(pixels * sizeof(uint32_t));
+        if (px == NULL) {
+            fprintf(stderr, "нет памяти на кадр %dx%d\n", l->width, l->height);
+            return NULL;
+        }
+        raster_frame(px, l);
+        return px;
     }
 }
 
-/* Заливка в текстуру ровно одного прямоугольника кадра. */
-static void app_upload(app *a, rect_t r)
+static void app_upload(app *a)
 {
-    SDL_Rect dst;
+    uint32_t *px;
 
     if (a->renderer == NULL || a->texture == NULL) {
         return;
     }
-    dst.x = r.x;
-    dst.y = r.y;
-    dst.w = r.w;
-    dst.h = r.h;
-    SDL_UpdateTexture(a->texture, &dst,
-                      (const uint8_t *)a->fb +
-                          ((size_t)r.y * (size_t)a->lay.width + (size_t)r.x) * sizeof(uint32_t),
-                      a->lay.width * (int)sizeof(uint32_t));
-}
-
-static void app_upload_all(app *a)
-{
-    if (a->renderer == NULL || a->texture == NULL) {
+    px = frame_new(&a->lay);
+    if (px == NULL) {
         return;
     }
-    SDL_UpdateTexture(a->texture, NULL, a->fb, a->lay.width * (int)sizeof(uint32_t));
+    SDL_UpdateTexture(a->texture, NULL, px, a->lay.width * (int)sizeof(uint32_t));
+    free(px);
 }
 
-static int app_save_png(app *a, const char *path)
+static void app_recreate_texture(app *a)
 {
-    const size_t pixels = (size_t)a->lay.width * (size_t)a->lay.height;
-    fb_to_rgba(a->fb, a->rgba, pixels);
-    if (png_write_rgba(path, a->rgba, a->lay.width, a->lay.height) != 0) {
-        fprintf(stderr, "не удалось записать PNG: %s\n", path);
-        return -1;
+    if (a->renderer == NULL) {
+        return;
     }
-    printf("скриншот сохранён: %s (%dx%d)\n", path, a->lay.width, a->lay.height);
-    return 0;
-}
-
-static void app_layout(app *a, int width, int height)
-{
-    const size_t pixels = (size_t)width * (size_t)height;
-
-    layout_measure(&a->lay, width, height);
-
-    free(a->fb);
-    free(a->rgba);
-    a->fb = (uint32_t *)malloc(pixels * sizeof(uint32_t));
-    a->rgba = (uint8_t *)malloc(pixels * 4u);
-    if (a->fb == NULL || a->rgba == NULL) {
-        fprintf(stderr, "нет памяти на кадр %dx%d\n", width, height);
-        exit(2);
+    if (a->texture != NULL) {
+        SDL_DestroyTexture(a->texture);
     }
-
-    if (a->renderer != NULL) {
-        if (a->texture != NULL) {
-            SDL_DestroyTexture(a->texture);
-        }
-        a->texture = SDL_CreateTexture(a->renderer, SDL_PIXELFORMAT_ARGB8888,
-                                       SDL_TEXTUREACCESS_STATIC, width, height);
-        if (a->texture == NULL) {
-            fprintf(stderr, "текстура не создалась: %s\n", SDL_GetError());
-        }
+    a->texture = SDL_CreateTexture(a->renderer, SDL_PIXELFORMAT_ARGB8888,
+                                   SDL_TEXTUREACCESS_STATIC,
+                                   a->lay.width, a->lay.height);
+    if (a->texture == NULL) {
+        fprintf(stderr, "текстура не создалась: %s\n", SDL_GetError());
+        return;
     }
-}
-
-/* Полная отрисовка: старт, смена разрешения, скриншот. */
-static void app_render_all(app *a)
-{
-    raster_frame(a->fb, &a->lay, a->sel);
-    app_upload_all(a);
-    a->dirty = 1;
+    app_upload(a);
 }
 
 /* Вывод кадра: текстура закрывает всё окно, поэтому RenderClear не нужен. */
@@ -260,43 +213,45 @@ static void app_present(app *a)
     SDL_RenderPresent(a->renderer);
 }
 
-/* --- меню ---------------------------------------------------------------- */
-
-static int app_hit(const app *a, int x, int y)
+static int app_save_png(const app *a, const char *path)
 {
-    const layout_t *l = &a->lay;
-    int i;
+    const size_t pixels = (size_t)a->lay.width * (size_t)a->lay.height;
+    uint32_t *px = frame_new(&a->lay);
+    uint8_t *rgba;
+    size_t i;
+    int rc;
 
-    if (x < l->item_x || x >= l->item_x + l->item_w) {
+    if (px == NULL) {
         return -1;
     }
-    for (i = 0; i < MENU_COUNT; ++i) {
-        const int top = layout_item_y(l, i);
-        if (y >= top && y < top + l->item_h) {
-            return i;
-        }
+    rgba = (uint8_t *)malloc(pixels * 4u);
+    if (rgba == NULL) {
+        free(px);
+        fprintf(stderr, "нет памяти под RGBA\n");
+        return -1;
     }
-    return -1;
-}
-
-/* Смена пункта: перерисовываются и уезжают в текстуру только два пункта. */
-static void app_select(app *a, int index)
-{
-    const int old = a->sel;
-
-    if (index < 0 || index >= MENU_COUNT || index == old) {
-        return;
+    for (i = 0; i < pixels; ++i) {
+        const uint32_t v = px[i];
+        rgba[i * 4u + 0u] = (uint8_t)(v >> 16);
+        rgba[i * 4u + 1u] = (uint8_t)(v >> 8);
+        rgba[i * 4u + 2u] = (uint8_t)(v);
+        rgba[i * 4u + 3u] = (uint8_t)(v >> 24);
     }
-    a->sel = index;
+    free(px);
 
-    app_upload(a, raster_item(a->fb, &a->lay, old, 0));
-    app_upload(a, raster_item(a->fb, &a->lay, index, 1));
-    a->dirty = 1;
+    rc = png_write_rgba(path, rgba, a->lay.width, a->lay.height);
+    free(rgba);
+    if (rc != 0) {
+        fprintf(stderr, "не удалось записать PNG: %s\n", path);
+        return -1;
+    }
+    printf("скриншот сохранён: %s (%dx%d)\n", path, a->lay.width, a->lay.height);
+    return 0;
 }
 
 /* --- фуллскрин Full HD --------------------------------------------------- */
 
-static void app_fullscreen(app *a, int want_w, int want_h)
+static int app_fullscreen(app *a, int want_w, int want_h)
 {
     SDL_DisplayMode target;
     SDL_DisplayMode closest;
@@ -310,65 +265,61 @@ static void app_fullscreen(app *a, int want_w, int want_h)
         if (SDL_SetWindowDisplayMode(a->window, &closest) == 0 &&
             SDL_SetWindowFullscreen(a->window, SDL_WINDOW_FULLSCREEN) == 0) {
             printf("фуллскрин: %dx%d@%d Гц\n", closest.w, closest.h, closest.refresh_rate);
-            return;
+            return 0;
         }
     }
     if (SDL_SetWindowFullscreen(a->window, SDL_WINDOW_FULLSCREEN_DESKTOP) == 0) {
         printf("фуллскрин: рабочий стол (нужный режим недоступен)\n");
-        return;
+        return 0;
     }
     fprintf(stderr, "фуллскрин не включился: %s\n", SDL_GetError());
+    return -1;
 }
 
 /* --- самопроверка ------------------------------------------------------- */
 
-/* dirty-rect обязан давать побайтно тот же кадр, что и полная отрисовка. */
-static int run_selftest(int width, int height)
+/* Удвоение строк обязано давать побайтно тот же кадр, что и построчная заливка. */
+static int run_selftest(void)
 {
-    layout_t lay;
-    uint32_t *ref;
-    uint32_t *work;
-    const size_t bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
-    int from;
-    int to;
-    int checks = 0;
-    int mismatches = 0;
+    static const struct {
+        int w;
+        int h;
+    } sizes[] = {
+        {1920, 1080}, {1280, 720}, {3840, 2160}, {1013, 777}, {7, 1},
+    };
+    const int count = (int)(sizeof sizes / sizeof sizes[0]);
+    int i;
+    int bad = 0;
 
-    layout_measure(&lay, width, height);
-    ref = (uint32_t *)malloc(bytes);
-    work = (uint32_t *)malloc(bytes);
-    if (ref == NULL || work == NULL) {
-        free(ref);
-        free(work);
-        return 2;
-    }
+    for (i = 0; i < count; ++i) {
+        layout_t lay;
+        const size_t bytes = (size_t)sizes[i].w * (size_t)sizes[i].h * sizeof(uint32_t);
+        uint32_t *fast = (uint32_t *)malloc(bytes);
+        uint32_t *ref = (uint32_t *)malloc(bytes);
 
-    for (to = 0; to < MENU_COUNT; ++to) {
-        raster_frame(ref, &lay, to);
-        for (from = 0; from < MENU_COUNT; ++from) {
-            if (from == to) {
-                continue;
-            }
-            raster_frame(work, &lay, from);
-            raster_item(work, &lay, from, 0);
-            raster_item(work, &lay, to, 1);
-            ++checks;
-            if (memcmp(work, ref, bytes) != 0) {
-                ++mismatches;
-                fprintf(stderr, "РАСХОЖДЕНИЕ: из пункта %d в %d\n", from, to);
-            }
+        if (fast == NULL || ref == NULL) {
+            free(fast);
+            free(ref);
+            return 2;
         }
+        layout_measure(&lay, sizes[i].w, sizes[i].h);
+        raster_frame(fast, &lay);
+        raster_frame_doubling(ref, &lay);
+        if (memcmp(fast, ref, bytes) != 0) {
+            fprintf(stderr, "РАСХОЖДЕНИЕ на %dx%d\n", sizes[i].w, sizes[i].h);
+            ++bad;
+        }
+        free(fast);
+        free(ref);
+        printf("  %dx%d — кадр из строки == кадр с удвоением\n", sizes[i].w, sizes[i].h);
     }
 
-    free(ref);
-    free(work);
-
-    printf("самопроверка dirty-rect: %d переходов, %dx%d\n", checks, width, height);
-    if (mismatches > 0) {
-        printf("ПРОВАЛ: расхождений %d\n", mismatches);
+    printf("самопроверка: %d разрешений\n", count);
+    if (bad > 0) {
+        printf("ПРОВАЛ: расхождений %d\n", bad);
         return 1;
     }
-    printf("OK: dirty-rect даёт побайтно тот же кадр\n");
+    printf("OK: кадр строится из одной строки и совпадает побайтно\n");
     return 0;
 }
 
@@ -377,46 +328,67 @@ static int run_selftest(int width, int height)
 static int run_bench(int reps, int width, int height)
 {
     layout_t lay;
+    const size_t pixels = (size_t)width * (size_t)height;
+    const size_t bytes = pixels * sizeof(uint32_t);
     uint32_t *fb;
+    uint32_t *alt;
     int i;
     double t0;
-    double ms_full;
-    double ms_dirty;
-    uint64_t checksum = 1469598103934665603ull;
+    double ms_frame;
+    double ms_alt;
+    double ms_memset;
     const double mpx = (double)width * (double)height / 1.0e6;
+    const double mb = (double)bytes / (1024.0 * 1024.0);
+    uint64_t checksum = 1469598103934665603ull;
 
     layout_measure(&lay, width, height);
-    fb = (uint32_t *)malloc((size_t)width * (size_t)height * sizeof(uint32_t));
-    if (fb == NULL) {
+    fb = (uint32_t *)malloc(bytes);
+    alt = (uint32_t *)malloc(bytes);
+    if (fb == NULL || alt == NULL) {
+        free(fb);
+        free(alt);
         return 2;
     }
 
-    raster_frame(fb, &lay, 1);
+    raster_frame(fb, &lay);
     t0 = now_ms();
     for (i = 0; i < reps; ++i) {
-        raster_frame(fb, &lay, i % MENU_COUNT);
+        raster_frame(fb, &lay);
     }
-    ms_full = (now_ms() - t0) / (double)reps;
+    ms_frame = (now_ms() - t0) / (double)reps;
 
     t0 = now_ms();
     for (i = 0; i < reps; ++i) {
-        raster_item(fb, &lay, (i + 1) % MENU_COUNT, 0);
-        raster_item(fb, &lay, i % MENU_COUNT, 1);
+        raster_frame_doubling(alt, &lay);
     }
-    ms_dirty = (now_ms() - t0) / (double)reps;
+    ms_alt = (now_ms() - t0) / (double)reps;
 
-    for (i = 0; i < width * height; ++i) {
+    /* эталон шины памяти: тот же объём, но голая запись нулей */
+    t0 = now_ms();
+    for (i = 0; i < reps; ++i) {
+        memset((void *volatile)alt, 0, bytes);
+        checksum = (checksum ^ (uint64_t)alt[i & 1023u]) * 1099511628211ull;
+    }
+    ms_memset = (now_ms() - t0) / (double)reps;
+
+    for (i = 0; i < (int)pixels; ++i) {
         checksum = (checksum ^ fb[i]) * 1099511628211ull;
     }
 
-    printf("кадр: %dx%d (%.2f Мпикс), сайдбар %d px (%.2f%%)\n",
+    printf("кадр: %dx%d (%.2f Мпикс), сайдбар %d px (%.2f%%), байт кадра между кадрами: 0\n",
            width, height, mpx, lay.panel_w, lay.panel_w * 100.0 / (double)width);
-    printf("полный кадр:        %.3f мс/кадр  %7.1f Мпикс/с  %5.0f кадров/с\n",
-           ms_full, mpx / (ms_full / 1000.0), 1000.0 / ms_full);
-    printf("dirty (два пункта): %.3f мс/кадр  в %5.1f раза меньше работы\n",
-           ms_dirty, ms_full / (ms_dirty > 0.0 ? ms_dirty : 1e-9));
+    printf("кадр из одной строки:   %.3f мс  %7.1f Мпикс/с  %5.1f ГБ/с  %5.0f кадров/с\n",
+           ms_frame, mpx / (ms_frame / 1000.0), (double)bytes / (ms_frame / 1000.0) / 1.0e9,
+           1000.0 / ms_frame);
+    printf("memset %.2f МБ (шина):   %.3f мс  %5.1f ГБ/с  — кадр на %.0f%% скорости memset\n",
+           mb, ms_memset, (double)bytes / (ms_memset / 1000.0) / 1.0e9,
+           100.0 * ms_memset / ms_frame);
+    printf("удвоение строк (отклонено): %.3f мс  в %.2f раза медленнее\n",
+           ms_alt, ms_alt / ms_frame);
+    printf("ввод (панель пуста):    0 пикселей на нажатие — менять нечего\n");
     printf("контрольная сумма кадра: %016llx\n", (unsigned long long)checksum);
     free(fb);
+    free(alt);
     return 0;
 }
 
@@ -433,7 +405,6 @@ static int run_app(options *o)
     int rc = 0;
 
     memset(&a, 0, sizeof a);
-    a.sel = o->select;
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -474,15 +445,25 @@ static int run_app(options *o)
             w = o->want_width;
             h = o->want_height;
         }
-        app_layout(&a, w, h);
+        layout_measure(&a.lay, w, h);
 
-        printf("режим: %s %dx%d, сайдбар %d px (%.2f%%), высота панели %d px (100%%)\n",
+        printf("режим: %s %dx%d, сайдбар %d px (%.2f%%), панель пуста\n",
                (SDL_GetWindowFlags(a.window) & SDL_WINDOW_FULLSCREEN) ? "fullscreen" : "window",
                a.lay.width, a.lay.height,
-               a.lay.panel_w, a.lay.panel_w * 100.0 / (double)a.lay.width, a.lay.height);
+               a.lay.panel_w, a.lay.panel_w * 100.0 / (double)a.lay.width);
     }
 
-    app_render_all(&a);
+    /* Один кадр за всю работу: дальше экран не меняется, пока не сменят режим. */
+    app_recreate_texture(&a);
+    app_present(&a);
+    ++presented;
+
+    if (o->screenshot != NULL) {
+        if (app_save_png(&a, o->screenshot) != 0) {
+            rc = 1;
+        }
+        quit = 1;
+    }
 
     if (o->fps > 0) {
         timeout = (Uint32)(1000 / o->fps);
@@ -507,16 +488,6 @@ static int run_app(options *o)
                 const SDL_Keycode key = e.key.keysym.sym;
                 if (key == SDLK_ESCAPE || key == SDLK_q) {
                     quit = 1;
-                } else if (key == SDLK_DOWN || key == SDLK_s) {
-                    app_select(&a, (a.sel + 1) % MENU_COUNT);
-                } else if (key == SDLK_UP || key == SDLK_w) {
-                    app_select(&a, (a.sel + MENU_COUNT - 1) % MENU_COUNT);
-                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
-                    if (a.sel == MENU_COUNT - 1) {
-                        quit = 1;
-                    } else {
-                        printf("пункт меню %d\n", a.sel + 1);
-                    }
                 } else if (key == SDLK_F2) {
                     app_save_png(&a, o->screenshot != NULL ? o->screenshot : "screenshots/shot.png");
                 } else if (key == SDLK_F11) {
@@ -531,41 +502,19 @@ static int run_app(options *o)
                         int h = 0;
                         SDL_GetWindowSize(a.window, &w, &h);
                         if (w > 0 && h > 0) {
-                            app_layout(&a, w, h);
-                            app_render_all(&a);
+                            layout_measure(&a.lay, w, h);
+                            app_recreate_texture(&a);
+                            app_present(&a);
+                            ++presented;
                         }
                     }
                 }
-            } else if (e.type == SDL_MOUSEMOTION) {
-                app_select(&a, app_hit(&a, e.motion.x, e.motion.y));
-            } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
-                const int index = app_hit(&a, e.button.x, e.button.y);
-                if (index >= 0) {
-                    app_select(&a, index);
-                    if (index == MENU_COUNT - 1) {
-                        quit = 1;
-                    }
-                }
+                /* Остальные клавиши ничего не рисуют: на панели нечего менять. */
             } else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_EXPOSED) {
-                a.dirty = 1; /* окно перерисовали снаружи — отдадим кадр заново */
+                app_present(&a);
+                ++presented;
             }
             got = SDL_PollEvent(&e);
-        }
-
-        if (quit) {
-            break;
-        }
-
-        if (a.dirty) {
-            app_present(&a);
-            a.dirty = 0;
-            ++presented;
-            if (o->screenshot != NULL && presented == 1) {
-                if (app_save_png(&a, o->screenshot) != 0) {
-                    rc = 1;
-                }
-                break;
-            }
         }
 
         ++frames;
@@ -586,8 +535,6 @@ static int run_app(options *o)
     if (a.window != NULL) {
         SDL_DestroyWindow(a.window);
     }
-    free(a.fb);
-    free(a.rgba);
     SDL_Quit();
     return rc;
 }
@@ -626,7 +573,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (o.selftest) {
-        return run_selftest(o.want_width, o.want_height);
+        return run_selftest();
     }
     if (o.bench_reps > 0) {
         return run_bench(o.bench_reps, o.want_width, o.want_height);

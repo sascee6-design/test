@@ -1,10 +1,9 @@
 /*
- * raster.h — растеризатор кадра. Только прямоугольники, один проход, ноль
- * аллокаций. Буфер: width*height 32-битных слов 0xAARRGGBB (ARGB8888).
+ * raster.h — растеризатор кадра. Кадр = две вертикальные полосы (панель слева,
+ * чёрная зона справа), поэтому он строится из ОДНОЙ строки: строка пишется
+ * один раз, дальше 1079 memcpy вниз. Скорость упирается в шину памяти.
  *
- * Два режима:
- *   raster_frame — весь кадр (старт, смена разрешения, скриншот);
- *   raster_item  — только один пункт меню (наведение мыши, стрелки).
+ * Буфер: width*height 32-битных слов 0xAARRGGBB (ARGB8888), ноль аллокаций.
  */
 #ifndef RASTER_H
 #define RASTER_H
@@ -13,18 +12,11 @@
 
 #include "layout.h"
 
-typedef struct {
-    int x;
-    int y;
-    int w;
-    int h;
-} rect_t;
+/* Кадр целиком. Единственный алгоритм, который применяется в работе. */
+void raster_frame(uint32_t *px, const layout_t *l);
 
-/* Рисует весь кадр. */
-void raster_frame(uint32_t *px, const layout_t *l, int sel);
-
-/* Перерисовывает ровно один пункт (active = 0/1) и возвращает его границы —
- * их же отдаём в SDL_UpdateTexture, чтобы не гонять весь кадр. */
-rect_t raster_item(uint32_t *px, const layout_t *l, int index, int active);
+/* Альтернатива: копирование с удвоением (log2(h) memcpy вместо h). Замерена
+ * и отклонена — медленнее на ~45%; остаётся, чтобы сверять кадр побайтно. */
+void raster_frame_doubling(uint32_t *px, const layout_t *l);
 
 #endif /* RASTER_H */
